@@ -1616,9 +1616,44 @@ function onReady() {
   if (state.ready) return;
   state.ready = true;
   updateCalcButton();
+  warmOfflineCache();
+}
+
+// ---------------------------------------------------------------------------
+// Offline support (see sw.js)
+// ---------------------------------------------------------------------------
+
+// Only the deployed build registers the service worker: `make stage` stamps
+// the asset URLs (app.js?v=...) and fills in sw.js. In the source tree a
+// worker would just get in the way of editing.
+const DEPLOYED = !!document.querySelector('script[src*="app.js?v="]');
+
+function registerServiceWorker() {
+  if (!DEPLOYED || !('serviceWorker' in navigator)) return;
+  navigator.serviceWorker
+    .register('sw.js', { scope: './' })
+    .catch((err) => console.warn('Offline support unavailable:', err));
+}
+
+// Once the optimizer has loaded, hand the worker the list of everything the
+// page fetched from other origins (PyScript, Pyodide, numpy). On a first
+// visit those loads happened before the worker was in control, so this is
+// what makes the next visit work offline.
+function warmOfflineCache() {
+  if (!DEPLOYED || !('serviceWorker' in navigator)) return;
+  const urls = performance
+    .getEntriesByType('resource')
+    .map((e) => e.name)
+    .filter(
+      (u) => u.startsWith('https:') && new URL(u).origin !== location.origin,
+    );
+  navigator.serviceWorker.ready
+    .then((reg) => reg.active?.postMessage({ type: 'warm', urls }))
+    .catch(() => {});
 }
 
 function init() {
+  registerServiceWorker();
   loadFromUrl();
   renderMode();
   renderPlayers();
