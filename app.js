@@ -54,7 +54,7 @@ const MODES = {
   42: {
     name: '4-2',
     fields: ['setter', 'middle', 'hitting'],
-    hint: 'Two setters; whoever is in the front row sets. Only front-row positions are assigned.',
+    hint: 'Two setters; whoever is in the front row sets. Only the front row is optimized; back-row trios switch as they would in the front row.',
     settings: ['population', 'iterations', 'rows', 'swap_cost'],
     defaults: { population: 64, iterations: 1024, rows: 8, swap_cost: 0.01 },
     minPlayers: 3,
@@ -97,6 +97,9 @@ const ROLES = {
   r: { label: 'R', name: 'Right back', cls: 'pin', home: 5 },
   S: { label: 'B', name: 'Setter (back row)', cls: 'setter', home: 5 },
 };
+// 4-2 back row: a trio plays outside - middle - setter in 5 - 6 - 1, mirroring
+// the left - middle - right spots it holds in the front row.
+const BACK_HOME_42 = { o: 3, m: 4, s: 5 };
 const SUMMARY_ORDER = { 42: 'smo', 62: 'smopSldr' };
 
 // Court geometry (SVG user units). Slot index i within a rotation follows the
@@ -319,12 +322,17 @@ function playerCard(p, i) {
     changed();
   });
 
-  const fields = h('div', { class: 'card_fields' });
-  const renderFields = () =>
-    fields.replaceChildren(
-      ...MODES[state.mode].fields.map((f) => levelControl(p, f, renderFields)),
-    );
-  renderFields();
+  // "Hits from" doesn't matter for someone who never hits
+  const updateMuted = () =>
+    fields
+      .querySelector('.f_pin')
+      ?.classList.toggle('muted', Number(p.hitting) === 0);
+  const fields = h(
+    'div',
+    { class: 'card_fields' },
+    MODES[state.mode].fields.map((f) => levelControl(p, f, updateMuted)),
+  );
+  updateMuted();
 
   return h('div', { class: 'player_card' }, [
     h('div', { class: 'card_head' }, [
@@ -361,69 +369,163 @@ function playerCard(p, i) {
   ]);
 }
 
-function levelControl(p, field, rerender) {
-  const meta = FIELDS[field];
-  const lvl = levelOf(p[field]);
-  const exact = LEVEL_VALUES[lvl] === Number(p[field]);
-  const muted = field === 'pin' && levelOf(p.hitting) === 0;
+// Ratings are sliders over 0..1. A click (or tap) snaps to one of the five
+// levels; dragging sets any value in steps of DRAG_STEP. For the rating
+// fields 0 is the special "Never" and is only reachable with its button, so
+// dragging stops at DRAG_STEP. "Hits from" is a plain left..right slider.
+const DRAG_STEP = 0.05;
+const snapStep = (v) => Math.round(v / DRAG_STEP) * DRAG_STEP;
 
-  const buttons = LEVEL_VALUES.map((value, k) => {
-    let cls = 'lvl';
-    if (meta.diverging) cls += k === lvl ? ' on' : '';
-    else if (k === 0) cls += ' never' + (lvl === 0 ? ' on' : '');
-    else cls += (lvl > 0 && k <= lvl ? ' on' : '') + ` bar${k}`;
-    return h(
+// Word for a value: the nearest level, except that any positive rating is
+// never called "Never".
+function levelWord(meta, v) {
+  let lvl = levelOf(v);
+  if (!meta.diverging && v > 0) lvl = Math.max(1, lvl);
+  return meta.words[lvl];
+}
+
+function levelControl(p, field, onChange) {
+  const meta = FIELDS[field];
+  const lo = meta.diverging ? 0 : DRAG_STEP;
+  const value = h('span', { class: 'field_value' });
+
+  let never = null;
+  let bars = [];
+  let knob = null;
+  const track = h('div', {
+    class: 'track',
+    role: 'slider',
+    tabindex: 0,
+    'aria-label': meta.label,
+    'aria-valuemin': 0,
+    'aria-valuemax': 1,
+  });
+  if (meta.diverging) {
+    track.append(
+      h('span', { class: 'rail' }),
+      ...LEVEL_VALUES.map((v) =>
+        h('span', { class: 'tick', style: `left: ${v * 100}%` }),
+      ),
+      (knob = h('span', { class: 'knob' })),
+    );
+  } else {
+    bars = [1, 2, 3, 4].map((k) => h('i', { class: `bar bar${k}` }));
+    track.append(...bars);
+    never = h(
       'button',
       {
         type: 'button',
-        class: cls,
-        role: 'radio',
-        'aria-checked': k === lvl,
-        'aria-label': meta.words[k],
-        title: meta.words[k],
-        onclick: () => {
-          p[field] = value;
-          rerender();
-          changed();
-        },
+        class: 'never',
+        title: meta.words[0],
+        'aria-label': meta.words[0],
+        onclick: () => set(0),
       },
-      meta.diverging ? h('i') : k === 0 ? '✕' : h('i'),
+      '✕',
     );
+  }
+
+  function update() {
+    const v = Number(p[field]);
+    const exact = LEVEL_VALUES.includes(v);
+    const word = levelWord(meta, v);
+    const pct = exact ? null : `${Math.round(v * 100)}%`;
+    value.replaceChildren(
+      h('span', { class: 'word' }, word),
+      pct ? h('span', { class: 'pct' }, pct) : null,
+    );
+    value.title = pct ? `${word}, ${pct}` : word;
+    track.setAttribute('aria-valuenow', fmt(v));
+    track.setAttribute('aria-valuetext', pct ? `${word}, ${pct}` : word);
+    if (knob) knob.style.left = `${v * 100}%`;
+    else {
+      bars.forEach((b, k) =>
+        b.style.setProperty(
+          '--fill',
+          Math.max(0, Math.min(1, v * 4 - k)).toFixed(3),
+        ),
+      );
+      never.classList.toggle('on', v === 0);
+      never.setAttribute('aria-pressed', v === 0);
+      track.classList.toggle('zero', v === 0);
+    }
+  }
+
+  function set(v) {
+    v = Number(Math.max(0, Math.min(1, v)).toFixed(3));
+    if (v === Number(p[field])) return;
+    p[field] = v;
+    update();
+    onChange();
+    changed();
+  }
+
+  // Fraction of the way across the track, 0..1.
+  const frac = (e) => {
+    const r = track.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  };
+  // Click: the level under the pointer (bar k covers (k-1)/4..k/4; for the
+  // diverging slider, the nearest tick).
+  const snapLevel = (f) =>
+    meta.diverging ? Math.round(f * 4) / 4 : Math.max(1, Math.ceil(f * 4)) / 4;
+  const dragValue = (f) => Math.max(lo, snapStep(f));
+
+  let drag = null;
+  track.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    drag = { id: e.pointerId, x: e.clientX, moved: false };
+    track.setPointerCapture(e.pointerId);
+    track.classList.add('dragging');
+  });
+  track.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.x) < 4) return;
+    drag.moved = true;
+    set(dragValue(frac(e)));
+  });
+  const end = (e, commit) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (commit && !drag.moved) set(snapLevel(frac(e)));
+    drag = null;
+    track.classList.remove('dragging');
+  };
+  track.addEventListener('pointerup', (e) => end(e, true));
+  track.addEventListener('pointercancel', (e) => end(e, false));
+
+  track.addEventListener('keydown', (e) => {
+    const v = Number(p[field]);
+    const keys = {
+      ArrowLeft: v - DRAG_STEP,
+      ArrowDown: v - DRAG_STEP,
+      ArrowRight: v + DRAG_STEP,
+      ArrowUp: v + DRAG_STEP,
+      PageDown: Math.ceil(v * 4 - 1.001) / 4,
+      PageUp: Math.floor(v * 4 + 1.001) / 4,
+      Home: lo,
+      End: 1,
+    };
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    e.stopPropagation(); // keep the rotation viewer's arrow keys out of it
+    set(Math.max(lo, snapStep(keys[e.key])));
   });
 
-  return h(
+  const el = h(
     'div',
     {
-      class:
-        `field f_${meta.cls}` +
-        (meta.diverging ? ' diverging' : '') +
-        (muted ? ' muted' : ''),
+      class: `field f_${meta.cls}` + (meta.diverging ? ' diverging' : ''),
     },
     [
-      h('div', { class: 'field_label' }, [
-        h('span', {}, meta.label),
-        h(
-          'span',
-          {
-            class: 'field_value',
-            title: exact
-              ? null
-              : `Saved value ${fmt(p[field])}; shown as the nearest level`,
-          },
-          meta.words[lvl] + (exact ? '' : '*'),
-        ),
+      h('div', { class: 'field_label' }, [h('span', {}, meta.label), value]),
+      h('div', { class: 'levels' }, [
+        meta.diverging ? h('span', { class: 'end' }, meta.ends[0]) : never,
+        track,
+        meta.diverging ? h('span', { class: 'end' }, meta.ends[1]) : null,
       ]),
-      h(
-        'div',
-        { class: 'levels', role: 'radiogroup', 'aria-label': meta.label },
-        [
-          meta.diverging ? h('span', { class: 'end' }, meta.ends[0]) : null,
-          ...buttons,
-          meta.diverging ? h('span', { class: 'end' }, meta.ends[1]) : null,
-        ],
-      ),
     ],
   );
+  update();
+  return el;
 }
 
 function addPlayer() {
@@ -564,6 +666,7 @@ function calculate() {
       state.calc = {
         mode,
         players,
+        settings,
         out,
         selected: 0,
         step: 0,
@@ -606,14 +709,26 @@ function roleSummary(counts, mode) {
 }
 
 function scoreText(calc, res) {
-  return res.scores.map((v) => v.toFixed(2)).join(', ');
+  const fmtScores = (sc) => sc.map((v) => v.toFixed(3)).join(', ');
+  if (!res.edited) return 'score ' + fmtScores(res.scores);
+  if (!res.rescored) return 'edited, not rescored';
+  return `score ${fmtScores(res.scores)} · edited (was ${fmtScores(res.original.scores)})`;
 }
 
 function renderResults() {
-  const calc = state.calc;
   $('#results_panel').hidden = false;
   $('#stale_hint').hidden = true;
+  state.calc.pick = null;
+  renderResultList();
+  renderProgress();
+  buildViewer();
+  document
+    .querySelector('.result_card.selected')
+    ?.scrollIntoView({ block: 'nearest' });
+}
 
+function renderResultList() {
+  const calc = state.calc;
   const list = $('#result_list');
   list.replaceChildren(
     h(
@@ -628,7 +743,10 @@ function renderResults() {
         'button',
         {
           type: 'button',
-          class: 'result_card' + (idx === calc.selected ? ' selected' : ''),
+          class:
+            'result_card' +
+            (idx === calc.selected ? ' selected' : '') +
+            (res.edited ? ' edited' : ''),
           'aria-pressed': idx === calc.selected,
           onclick: () => {
             calc.selected = idx;
@@ -647,7 +765,7 @@ function renderResults() {
                     ? 'Scores (higher is better, compared in order)'
                     : 'Score (higher is better)',
               },
-              `score ${scoreText(calc, res)}`,
+              scoreText(calc, res),
             ),
           ]),
           h(
@@ -664,12 +782,6 @@ function renderResults() {
       ),
     ),
   );
-
-  renderProgress();
-  buildViewer();
-  document
-    .querySelector('.result_card.selected')
-    ?.scrollIntoView({ block: 'nearest' });
 }
 
 function renderProgress() {
@@ -714,27 +826,59 @@ function rotationView(calc, step) {
   const court = []; // { slot, player, role }
   const bench = { left: [], right: [] };
   let score = null;
+  let origScore = null;
 
   if (calc.mode === '62') {
     const rot = res.rotations[r];
     rot.slots.forEach((pos, slot) =>
-      court.push({ slot, player: order[pos], role: rot.roles[slot] }),
+      court.push({
+        slot,
+        player: order[pos],
+        role: rot.roles[slot],
+        edit: { ri: r, idx: slot },
+      }),
     );
-    score = rot.score;
+    score = res.edited && !res.rescored ? null : rot.score;
+    if (score != null && res.original)
+      origScore = res.original.rotations[r].score;
     for (let j = 0; j < nskip; j++) bench.left.push(at(3 + j));
     for (let j = 6 + nskip; j < N; j++) bench.right.push(at(j));
   } else {
     const roles = res.rotations[r];
     for (let t = 0; t < 3; t++)
-      court.push({ slot: t, player: at(t), role: roles[t] });
-    // 4-2 doesn't assign back-row roles; players rotate off on the left
+      court.push({
+        slot: t,
+        player: at(t),
+        role: roles[t],
+        edit: { ri: r, idx: t },
+      });
+    // The optimizer only scores the front row. A full back row (positions
+    // 5, 6, 1 = at(-3), at(-2), at(-1)) is the same trio that was in the
+    // front row three rotations earlier, so reuse those roles for display.
+    // Players rotate off on the left.
     const nBack = Math.min(3, N - 3);
-    for (let j = 0; j < nBack; j++)
-      court.push({ slot: 5 - j, player: at(-1 - j), role: null });
+    const rb = (r - 3 + N) % N;
+    const backRoles = nBack === 3 ? res.rotations[rb] : null;
+    for (let j = 0; j < nBack; j++) {
+      const role = backRoles ? backRoles[2 - j] : null;
+      court.push({
+        slot: 5 - j,
+        player: at(-1 - j),
+        role,
+        home: role ? BACK_HOME_42[role] : undefined,
+        edit: role ? { ri: rb, idx: 2 - j } : null,
+      });
+    }
     for (let k = 3; k <= N - 1 - nBack; k++) bench.left.push(at(k));
   }
   const server = court.find((c) => c.slot === 5);
-  return { court, bench, score, server: server ? server.player : null };
+  return {
+    court,
+    bench,
+    score,
+    origScore,
+    server: server ? server.player : null,
+  };
 }
 
 function benchXY(side, k, count) {
@@ -801,17 +945,32 @@ function buildViewer() {
   );
 
   const tokens = calc.players.map((p, pi) => {
-    const g = sv('g', { class: 'token' }, [
-      sv('title', {}, p.name),
-      sv('circle', { class: 'disc', r: TOKEN_R }),
-      sv('text', { class: 'letter', y: 6 }, ''),
-      sv('text', { class: 'name', y: TOKEN_R + 13 }, clip(p.name, 11)),
-      sv(
-        'text',
-        { class: 'serve_badge', x: TOKEN_R - 2, y: -TOKEN_R + 6 },
-        '\u{1F3D0}',
-      ),
-    ]);
+    const g = sv(
+      'g',
+      {
+        class: 'token',
+        tabindex: 0,
+        role: 'button',
+        onclick: () => pickToken(pi),
+        onkeydown: (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            pickToken(pi);
+          }
+        },
+      },
+      [
+        sv('title', {}, p.name),
+        sv('circle', { class: 'disc', r: TOKEN_R }),
+        sv('text', { class: 'letter', y: 6 }, ''),
+        sv('text', { class: 'name', y: TOKEN_R + 13 }, clip(p.name, 11)),
+        sv(
+          'text',
+          { class: 'serve_badge', x: TOKEN_R - 2, y: -TOKEN_R + 6 },
+          '\u{1F3D0}',
+        ),
+      ],
+    );
     svg.querySelector('.tokens').append(g);
     return g;
   });
@@ -868,22 +1027,21 @@ function buildViewer() {
   const strip = h(
     'div',
     { class: 'rot_strip' },
-    Array.from({ length: N }, (_, k) => {
-      const v = rotationView(calc, k);
-      return h(
-        'button',
-        {
-          type: 'button',
-          'data-k': k,
-          onclick: () => goTo(k),
-          title: `Rotation ${k + 1}`,
-        },
-        [
-          h('b', {}, k + 1),
-          v.server != null ? clip(calc.players[v.server].name, 10) : '',
-        ],
-      );
-    }),
+    Array.from({ length: N }, (_, k) =>
+      h('button', {
+        type: 'button',
+        'data-k': k,
+        onclick: () => goTo(k),
+        title: `Rotation ${k + 1}`,
+      }),
+    ),
+  );
+
+  const editLine = h('p', { class: 'edit_line hint', 'aria-live': 'polite' });
+  const resetBtn = h(
+    'button',
+    { type: 'button', class: 'secondary small', onclick: resetEdits },
+    'Undo all edits',
   );
 
   const benchLine = h('p', { class: 'bench_line hint' });
@@ -893,20 +1051,41 @@ function buildViewer() {
     h('div', { class: 'viewer_head' }, [prev, title, next]),
     toggle,
     svg,
+    h('div', { class: 'edit_bar' }, [editLine, resetBtn]),
     benchLine,
     h('div', { class: 'strip_label hint' }, 'Rotations (by server)'),
     strip,
     legend,
   );
 
-  calc.view = { svg, tokens, title, toggle, strip, benchLine, legend };
+  calc.view = {
+    svg,
+    tokens,
+    title,
+    toggle,
+    strip,
+    benchLine,
+    legend,
+    editLine,
+    resetBtn,
+  };
   if (calc.step >= N) calc.step = 0;
   placeTokens(true);
 }
 
 function placeTokens(instant = false) {
   const calc = state.calc;
-  const { svg, tokens, title, toggle, strip, benchLine, legend } = calc.view;
+  const {
+    svg,
+    tokens,
+    title,
+    toggle,
+    strip,
+    benchLine,
+    legend,
+    editLine,
+    resetBtn,
+  } = calc.view;
   const N = calc.out.n;
   const v = rotationView(calc, calc.step);
   const sw = calc.switched;
@@ -926,14 +1105,14 @@ function placeTokens(instant = false) {
     const role = c.role ? ROLES[c.role] : null;
     if (c.role) rolesSeen.add(c.role);
     const base = SLOT_XY[c.slot];
-    const play = role ? SLOT_XY[role.home] : base;
+    const play = role ? SLOT_XY[c.home ?? role.home] : base;
     const moves = play !== base;
     const [x, y] = sw ? play : base;
 
     const g = tokens[c.player];
     g.setAttribute(
       'class',
-      `token ${role ? 'r_' + role.cls : 'unassigned'}${c.player === v.server ? ' serving' : ''}`,
+      `token ${role ? 'r_' + role.cls : 'unassigned'}${c.player === v.server ? ' serving' : ''}${c.player === calc.pick ? ' picked' : ''}`,
     );
     g.style.transform = `translate(${x}px, ${y}px)`;
     g.querySelector('.letter').textContent = role ? role.label : '';
@@ -962,7 +1141,10 @@ function placeTokens(instant = false) {
     list.forEach((pi, k) => {
       const [x, y] = benchXY(side, k, list.length);
       const g = tokens[pi];
-      g.setAttribute('class', 'token bench');
+      g.setAttribute(
+        'class',
+        `token bench${pi === calc.pick ? ' picked' : ''}`,
+      );
       g.style.transform = `translate(${x}px, ${y}px) scale(0.78)`;
       g.querySelector('.letter').textContent = '';
       g.querySelector('title').textContent =
@@ -983,7 +1165,11 @@ function placeTokens(instant = false) {
               class: 'rot_score',
               title: 'Score for this rotation (higher is better)',
             },
-            ` · score ${v.score.toFixed(2)}`,
+            ` · score ${v.score.toFixed(2)}` +
+              (v.origScore != null &&
+              v.origScore.toFixed(2) !== v.score.toFixed(2)
+                ? ` (was ${v.origScore.toFixed(2)})`
+                : ''),
           )
         : null,
     ]),
@@ -993,6 +1179,26 @@ function placeTokens(instant = false) {
     b.classList.toggle('on', on);
     b.setAttribute('aria-checked', on);
   }
+  const res = calc.out.results[calc.selected];
+  for (const b of strip.querySelectorAll('button')) {
+    const s = rotationView(calc, Number(b.dataset.k)).server;
+    b.replaceChildren(
+      h('b', {}, Number(b.dataset.k) + 1),
+      s != null ? clip(calc.players[s].name, 10) : '',
+    );
+  }
+  editLine.replaceChildren(
+    ...(calc.pick == null
+      ? [
+          'Tap two players to swap them: in the same row they trade roles for this rotation; otherwise they trade places in the order.',
+        ]
+      : [
+          'Swap ',
+          h('b', {}, calc.players[calc.pick].name),
+          ' with… (tap them again to cancel)',
+        ]),
+  );
+  resetBtn.hidden = !res.edited;
   for (const b of strip.querySelectorAll('button')) {
     const on = Number(b.dataset.k) === calc.step;
     b.classList.toggle('on', on);
@@ -1023,11 +1229,11 @@ function placeTokens(instant = false) {
         ROLES[k].name,
       ]),
     ),
-    ...(calc.mode === '42'
+    ...(v.court.some((c) => !c.role)
       ? [
           h('span', { class: 'lg unassigned' }, [
             h('b', {}, ' '),
-            'Back row (4-2 doesn’t assign these)',
+            'Unassigned back row (too few players)',
           ]),
         ]
       : []),
@@ -1072,12 +1278,119 @@ function step(delta) {
   if (!calc) return;
   const N = calc.out.n;
   calc.step = (calc.step + delta + N) % N;
+  calc.pick = null;
   placeTokens();
 }
 
 function goTo(k) {
   state.calc.step = k;
+  state.calc.pick = null;
   placeTokens();
+}
+
+// ---------------------------------------------------------------------------
+// Ad-hoc edits of the selected result
+// ---------------------------------------------------------------------------
+
+// Tap one player, then another. Two players in the same row on court trade
+// roles in this rotation only (in 4-2 a back-row trio's roles are those of
+// its front-row rotation, so that rotation changes too). Any other pair trade
+// places in the serving order: each takes over the other's spot and roles in
+// every rotation.
+function pickToken(pi) {
+  const calc = state.calc;
+  if (calc.pick == null) {
+    calc.pick = pi;
+    placeTokens();
+    return;
+  }
+  const a = calc.pick;
+  calc.pick = null;
+  if (a !== pi) {
+    const res = calc.out.results[calc.selected];
+    if (!res.original) res.original = structuredClone(res);
+    const v = rotationView(calc, calc.step);
+    const ca = v.court.find((c) => c.player === a);
+    const cb = v.court.find((c) => c.player === pi);
+    const row = (c) => Math.floor(c.slot / 3);
+    if (ca && cb && ca.edit && cb.edit && row(ca) === row(cb)) {
+      const roles = (e) =>
+        calc.mode === '62' ? res.rotations[e.ri].roles : res.rotations[e.ri];
+      const ra = roles(ca.edit),
+        rb = roles(cb.edit);
+      [ra[ca.edit.idx], rb[cb.edit.idx]] = [rb[cb.edit.idx], ra[ca.edit.idx]];
+      res.summary = recomputeSummary(calc, res);
+    } else {
+      const ia = res.order.indexOf(a),
+        ib = res.order.indexOf(pi);
+      [res.order[ia], res.order[ib]] = [res.order[ib], res.order[ia]];
+    }
+    res.edited = true;
+    rescore(calc, res);
+    renderResultList();
+  }
+  placeTokens();
+}
+
+// Score an edited result with the optimizer's own scoring, using the
+// players and settings of the calculation it came from.
+function rescore(calc, res) {
+  res.rescored = false;
+  if (typeof window.rotationOptimizerScore !== 'function') return;
+  try {
+    const out = JSON.parse(
+      window.rotationOptimizerScore(
+        JSON.stringify({
+          mode: calc.mode,
+          players: calc.players,
+          settings: calc.settings,
+          order: res.order,
+          rotations:
+            calc.mode === '62'
+              ? res.rotations.map((rot) => rot.roles)
+              : res.rotations,
+        }),
+      ),
+    );
+    res.scores = out.scores;
+    if (out.rotation_scores)
+      out.rotation_scores.forEach((v, r) => (res.rotations[r].score = v));
+    res.rescored = true;
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function resetEdits() {
+  const calc = state.calc;
+  const res = calc.out.results[calc.selected];
+  if (!res.original) return;
+  calc.out.results[calc.selected] = res.original;
+  calc.pick = null;
+  renderResultList();
+  placeTokens();
+}
+
+// Per-ordering-spot role counts, as the bridge reports them (4-2 counts the
+// front row only).
+function recomputeSummary(calc, res) {
+  const N = calc.out.n;
+  const counts = Array.from({ length: N }, () => ({}));
+  res.rotations.forEach((rot, r) => {
+    if (calc.mode === '62')
+      rot.slots.forEach((k, slot) => {
+        const c = counts[k];
+        c[rot.roles[slot]] = (c[rot.roles[slot]] || 0) + 1;
+      });
+    else
+      rot.forEach((role, t) => {
+        const c = counts[(r + t) % N];
+        c[role] = (c[role] || 0) + 1;
+      });
+  });
+  return counts.map((c) =>
+    [...SUMMARY_ORDER[calc.mode]].filter((k) => c[k]).map((k) => [k, c[k]]),
+  );
 }
 
 function setSwitched(sw) {
@@ -1131,7 +1444,10 @@ function init() {
   document.addEventListener('keydown', (e) => {
     if (!state.calc || e.target.closest('input, textarea, select, dialog'))
       return;
-    if (e.key === 'ArrowLeft') step(-1);
+    if (e.key === 'Escape' && state.calc.pick != null) {
+      state.calc.pick = null;
+      placeTokens();
+    } else if (e.key === 'ArrowLeft') step(-1);
     else if (e.key === 'ArrowRight') step(1);
     else if (e.key === ' ' && e.target === document.body) {
       e.preventDefault();

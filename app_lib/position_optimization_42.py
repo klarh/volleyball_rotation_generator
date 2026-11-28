@@ -43,6 +43,24 @@ def get_scores(positions, **keyfun_kwargs):
     return ScoreResult(best_scores.mean(axis=0), best_assignments)
 
 
+def score_assignments(positions, chosen, **keyfun_kwargs):
+    """Scores for a fixed choice of assignment per rotation.
+
+    Same computation as get_scores, but `chosen[r]` (an index into
+    `assignments`) replaces the best assignment for rotation r.
+    """
+    keyfuns = get_keyfuns(**keyfun_kwargs)
+    positions = np.array(positions, dtype=float)
+    positions /= np.maximum(1e-6, np.sum(positions, axis=-1, keepdims=True))
+    triplets = get_triplets(len(positions))
+    assigned_position_values = positions[triplets].reshape((len(positions), 9))[
+        :, assignments
+    ]
+    keys = np.array([keyfun(assigned_position_values) for keyfun in keyfuns])
+    chosen_scores = keys.transpose([1, 2, 0])[np.arange(len(positions)), chosen]
+    return chosen_scores.mean(axis=0)
+
+
 def mix_permutation(p1, p2, rng):
     direct = rng.integers(1, len(p1) - 1)
     left = p1[:direct]

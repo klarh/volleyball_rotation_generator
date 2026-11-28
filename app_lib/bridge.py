@@ -154,6 +154,63 @@ def run_62(req):
     )
 
 
+def score_42(req):
+    """Rescore a hand-edited 4-2 result: `order` plus front-row roles."""
+    players = req['players']
+    positions = np.array(
+        [[p['setter'], p['middle'], p['hitting']] for p in players], dtype=float
+    )
+    order = req['order']
+    # role triple -> index into po42.assignments
+    codes = {
+        ''.join(ROLES_42[c % 3] for c in code): j
+        for j, code in enumerate(po42.assignments)
+    }
+    chosen = np.array([codes[''.join(roles)] for roles in req['rotations']])
+    keys = po42.score_assignments(
+        positions[order], chosen, swap_cost=float(req['settings']['swap_cost'])
+    )
+    return dict(scores=[-float(v) for v in keys])
+
+
+def score_62(req):
+    """Rescore a hand-edited 6-2 result: `order` plus each rotation's roles."""
+    players = req['players']
+    settings = req['settings']
+    positions = np.array(
+        [
+            [p['setter'], p['middle'], p['hitting'], p['pin'], p['back_set']]
+            for p in players
+        ],
+        dtype=float,
+    )
+    p = po62.PermutationFinder(
+        positions,
+        swap_cost=float(settings['swap_cost']),
+        flex_power=float(settings['flex_power']),
+        off_right=int(settings['off_right']),
+        back_row_bonus=float(settings['back_bonus']),
+    )
+    _, table = p.evaluate_permutation(tuple(req['order']))
+    systems = list(po62.all_systems)
+    rotation_scores = [
+        float(table[r, systems.index(''.join(roles))])
+        for r, roles in enumerate(req['rotations'])
+    ]
+    return dict(
+        scores=[float(np.mean(rotation_scores))], rotation_scores=rotation_scores
+    )
+
+
+def score(request_json):
+    req = json.loads(str(request_json))
+    if req['mode'] == '42':
+        result = score_42(req)
+    else:
+        result = score_62(req)
+    return json.dumps(result)
+
+
 def run(request_json):
     req = json.loads(str(request_json))
     if req['mode'] == '42':
