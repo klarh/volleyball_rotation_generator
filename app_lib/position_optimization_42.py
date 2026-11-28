@@ -65,7 +65,7 @@ class PermutationFinder:
 
     def perm_to_key(self, perm):
         # perm = tuple(perm.tolist())
-        (scores, assignments) = self.evaluate_permutation(perm)
+        scores, assignments = self.evaluate_permutation(perm)
         return (tuple(scores.tolist()), perm, assignments)
 
     def optimize(self, population=128, seed=13, rounds=128):

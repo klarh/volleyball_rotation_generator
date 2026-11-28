@@ -1,18 +1,7 @@
-import numpy as np
-import app_lib
+from pyscript import ffi, window
 
-from pyscript import web
+from app_lib import bridge
 
-for name in ('population', 'iterations', 'rows', 'swap_cost'):
-    if name in app_lib.state.QUERY_ARGS:
-        web.page['#settings_{}'.format(name)].value = app_lib.state.QUERY_ARGS[name]
-
-names = app_lib.state.names
-positions = app_lib.state.positions
-
-t = app_lib.ui.PlayerTable()
-for name, pos in zip(names, positions):
-    t.add_row(name, *pos)
-
-for elt in web.page['.loading_screen']:
-    elt.remove()
+# Expose the optimizer to the JavaScript UI (app.js) and tell it we're ready.
+window.rotationOptimizerRun = ffi.create_proxy(bridge.run)
+window.dispatchEvent(window.CustomEvent.new('optimizer-ready'))

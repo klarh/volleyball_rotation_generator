@@ -1,3 +1,2 @@
-from .position_optimization import *
-from . import ui
-from . import state
+# Intentionally minimal: main.py imports app_lib.bridge, which pulls in the
+# two optimizer modules.

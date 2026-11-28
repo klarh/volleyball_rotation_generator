@@ -1,0 +1,163 @@
+"""JSON bridge between the JavaScript UI and the optimizers.
+
+`position_optimization_42.py` and `position_optimization_62.py` started as
+copies of the older 4-2 and 6-2 projects, which this project supersedes. This
+module reproduces what each project's `ui.calculate()` did with their output
+(rolling each ordering to start with the first player, de-duplicating
+equivalent rotations, collecting per-player position statistics), returning
+structured data instead of building HTML.
+"""
+
+import json
+import time as pytime
+
+import numpy as np
+
+from . import position_optimization_42 as po42
+from . import position_optimization_62 as po62
+
+# 4-2: positions within a triplet are (setter, middle, outside); the encoded
+# assignment value for triplet member t is 3 * t + position.
+ROLES_42 = 'smo'
+ROLE_ORDER_42 = 'smo'
+# 6-2: summary ordering and display remapping used by the 6-2 UI
+ROLE_ORDER_62 = 'smopSldr'
+
+
+def _seed():
+    return int(pytime.time() * 100) % 2**32
+
+
+def _rolled(perm):
+    """Roll an ordering so that player 0 comes first (as the original UIs did)."""
+    perm = list(perm)
+    roll = -perm.index(0)
+    return roll, np.roll(np.array(perm), roll).tolist()
+
+
+def _counts(counter, order):
+    return [[c, int(counter[c])] for c in order if counter[c]]
+
+
+def run_42(req):
+    players = req['players']
+    settings = req['settings']
+    positions = np.array(
+        [[p['setter'], p['middle'], p['hitting']] for p in players], dtype=float
+    )
+
+    p = po42.PermutationFinder(positions, swap_cost=float(settings['swap_cost']))
+    pop = p.optimize(
+        population=int(settings['population']),
+        rounds=int(settings['iterations']),
+        seed=_seed(),
+    )
+
+    rows = int(settings['rows'])
+    N = len(players)
+    results = []
+    handled = set()
+    for k, perm, assignments in pop:
+        roll, order = _rolled(perm)
+        assignments = np.roll(assignments, roll)
+        key = tuple(order)
+        if key not in handled:
+            stats = p.get_assignment_statistics(assignments)
+            # rotations[r][t] = role of player order[(r + t) % N], with t=0
+            # being right front (position 2) and t=2 left front (position 4)
+            rotations = []
+            for j in assignments:
+                code = po42.assignments[j]
+                rotations.append([ROLES_42[c % 3] for c in code])
+            results.append(
+                dict(
+                    order=order,
+                    scores=[-v for v in k],
+                    summary=[_counts(s, ROLE_ORDER_42) for s in stats],
+                    rotations=rotations,
+                )
+            )
+        handled.add(key)
+        if len(handled) >= rows:
+            break
+
+    return dict(mode='42', n=N, results=results)
+
+
+def run_62(req):
+    players = req['players']
+    settings = req['settings']
+    positions = np.array(
+        [
+            [p['setter'], p['middle'], p['hitting'], p['pin'], p['back_set']]
+            for p in players
+        ],
+        dtype=float,
+    )
+
+    off_right = int(settings['off_right'])
+    p = po62.PermutationFinder(
+        positions,
+        swap_cost=float(settings['swap_cost']),
+        flex_power=float(settings['flex_power']),
+        off_right=off_right,
+        back_row_bonus=float(settings['back_bonus']),
+    )
+    pop = p.optimize(
+        population=int(settings['population']),
+        rounds=int(settings['iterations']),
+        seed=_seed(),
+    )
+
+    rows = int(settings['rows'])
+    N = len(players)
+    # same on-court offset as get_scores / get_assignment_statistics
+    nskip = min(6, max(0, N - 6 - off_right))
+    results = []
+    handled = set()
+    for k, perm, assignments in pop:
+        roll, order = _rolled(perm)
+        assignments = np.roll(assignments, roll, axis=0)
+        key = tuple(order)
+        if key not in handled:
+            stats = p.get_assignment_statistics(assignments)
+            best = np.argmax(assignments, axis=-1)
+            systems = po62.all_systems[best]
+            rotations = []
+            for r, system in enumerate(systems):
+                slots = [(i + r + int(i > 2) * nskip) % N for i in range(6)]
+                rotations.append(
+                    dict(
+                        roles=list(str(system)),
+                        slots=slots,
+                        score=float(assignments[r, best[r]]),
+                    )
+                )
+            results.append(
+                dict(
+                    order=order,
+                    scores=[-v for v in k],
+                    summary=[_counts(s, ROLE_ORDER_62) for s in stats],
+                    rotations=rotations,
+                )
+            )
+        handled.add(key)
+        if len(handled) >= rows:
+            break
+
+    return dict(
+        mode='62',
+        n=N,
+        nskip=nskip,
+        results=results,
+        progress=[-float(v) for v in p.last_scores],
+    )
+
+
+def run(request_json):
+    req = json.loads(str(request_json))
+    if req['mode'] == '42':
+        result = run_42(req)
+    else:
+        result = run_62(req)
+    return json.dumps(result)

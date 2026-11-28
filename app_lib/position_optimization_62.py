@@ -164,7 +164,7 @@ class PermutationFinder:
 
     def perm_to_key(self, perm):
         # perm = tuple(perm.tolist())
-        (scores, assignments) = self.evaluate_permutation(perm)
+        scores, assignments = self.evaluate_permutation(perm)
         return (tuple(scores.tolist()), perm, assignments)
 
     def optimize(self, population=128, seed=13, rounds=128):
@@ -180,7 +180,8 @@ class PermutationFinder:
         for i, (scores, perm, _) in enumerate(pop):
             live_perms[perm].add(i)
 
-        best_score = max(v[0][0] for v in pop)
+        # keys are negated scores (lower is better), so track the minimum
+        best_score = min(v[0][0] for v in pop)
         best_scores = [best_score]
         for i, j in rng.choice(population, size=(rounds, 2)):
             if i == j:
@@ -195,7 +196,7 @@ class PermutationFinder:
                 pop[i] = mix
                 live_perms[mix[1]].add(i)
 
-            best_score = max(best_score, mix[0][0])
+            best_score = min(best_score, mix[0][0])
             best_scores.append(best_score)
 
         pop.sort()
