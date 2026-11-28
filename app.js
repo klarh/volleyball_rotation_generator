@@ -431,7 +431,7 @@ function levelControl(p, field, onChange) {
     const pct = exact ? null : `${Math.round(v * 100)}%`;
     value.replaceChildren(
       h('span', { class: 'word' }, word),
-      pct ? h('span', { class: 'pct' }, pct) : null,
+      ...(pct ? [h('span', { class: 'pct' }, pct)] : []),
     );
     value.title = pct ? `${word}, ${pct}` : word;
     track.setAttribute('aria-valuenow', fmt(v));
