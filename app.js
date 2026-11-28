@@ -190,6 +190,7 @@ const state = {
   ready: false,
   busy: false,
   calc: null, // last calculation: { mode, players, out, selected, step, switched }
+  progress: null, // running or last optimization, for the progress bar
   stale: false,
 };
 
@@ -633,7 +634,9 @@ function updateCalcButton() {
   btn.textContent = !state.ready
     ? 'Loading optimizer…'
     : state.busy
-      ? 'Calculating…'
+      ? state.progress && state.progress.vals.length
+        ? `Calculating… ${Math.floor((100 * state.progress.vals.length) / state.progress.total)}%`
+        : 'Calculating…'
       : 'Find rotations';
   msg.hidden = !problem;
   msg.textContent = problem || '';
@@ -653,38 +656,232 @@ function calculate() {
     back_set: Number(p.back_set),
   }));
   const settings = { ...state.settings[mode] };
+  const request = JSON.stringify({ mode, players, settings });
 
+  const done = (out) => {
+    const prev = state.calc;
+    state.calc = {
+      mode,
+      players,
+      settings,
+      out,
+      selected: 0,
+      step: 0,
+      switched: prev ? prev.switched : false,
+    };
+    state.stale = false;
+    state.busy = false;
+    renderResults();
+    updateCalcButton();
+  };
+  const fail = (err) => {
+    console.error(err);
+    const msg = $('#calc_message');
+    msg.hidden = false;
+    msg.textContent = `Something went wrong while calculating: ${err.message || err}`;
+    state.busy = false;
+    state.progress = null;
+    $('#opt_progress').hidden = true;
+    updateCalcButton();
+  };
+
+  if (typeof window.rotationOptimizerStart === 'function') {
+    runStepwise(request, done, fail);
+    return;
+  }
   // Let the browser paint the "Calculating" state before Python blocks.
   setTimeout(() => {
     try {
-      const out = JSON.parse(
-        window.rotationOptimizerRun(
-          JSON.stringify({ mode, players, settings }),
-        ),
-      );
-      const prev = state.calc;
-      state.calc = {
-        mode,
-        players,
-        settings,
-        out,
-        selected: 0,
-        step: 0,
-        switched: prev ? prev.switched : false,
-      };
-      state.stale = false;
-      renderResults();
+      done(JSON.parse(window.rotationOptimizerRun(request)));
     } catch (err) {
-      console.error(err);
-      const msg = $('#calc_message');
-      msg.hidden = false;
-      msg.textContent = `Something went wrong while calculating: ${err.message || err}`;
-      state.busy = false;
-      return;
+      fail(err);
     }
-    state.busy = false;
-    updateCalcButton();
   }, 40);
+}
+
+// ---------------------------------------------------------------------------
+// Optimization progress bar
+// ---------------------------------------------------------------------------
+
+// The optimizer runs on the page's thread, so it runs in chunks of about
+// CHUNK_MS, with a repaint in between. Each step reports the best score so
+// far as one number (higher is better).
+const CHUNK_MS = 25;
+const reducedMotion = () =>
+  window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+function runStepwise(request, done, fail) {
+  let total;
+  try {
+    total = JSON.parse(window.rotationOptimizerStart(request)).total;
+  } catch (err) {
+    fail(err);
+    return;
+  }
+  const prog = {
+    total,
+    vals: [],
+    firstScores: null,
+    scores: null,
+    t0: performance.now(),
+    elapsed: null,
+    shown: 0, // steps drawn so far; eases toward vals.length
+    scale: 0, // improvement the full bar height stands for; eases too
+  };
+  state.progress = prog;
+  $('#opt_progress').hidden = false;
+  $('#calc_message').hidden = true;
+
+  let chunk = 4;
+  const tick = () => {
+    try {
+      const t = performance.now();
+      const o = JSON.parse(window.rotationOptimizerAdvance(chunk));
+      const dt = performance.now() - t;
+      chunk = Math.max(
+        1,
+        Math.min(20000, Math.round((chunk * CHUNK_MS) / Math.max(dt, 1))),
+      );
+      prog.vals.push(...o.values);
+      prog.scores = o.scores;
+      prog.firstScores ??= o.scores;
+      updateCalcButton();
+      if (o.done) {
+        prog.elapsed = performance.now() - prog.t0;
+        done(JSON.parse(window.rotationOptimizerFinish()));
+      } else requestAnimationFrame(tick);
+    } catch (err) {
+      fail(err);
+    }
+  };
+  requestAnimationFrame(tick);
+  requestAnimationFrame(() => drawProgressBar(prog));
+}
+
+// Cubehelix (D. A. Green 2011): lightness runs from black to white along
+// lam in 0..1 while the hue turns `rot` times around the colour wheel, with
+// `amp` (0 = greys) setting how colourful it is.
+function cubehelix(lam, amp, start = 0.5, rot = -1.5, gamma = 1) {
+  const l = lam ** gamma;
+  const a = (amp * l * (1 - l)) / 2;
+  const phi = 2 * Math.PI * (start / 3 + 1 + rot * lam);
+  const c = Math.cos(phi),
+    s = Math.sin(phi);
+  const ch = (v) => Math.round(255 * Math.max(0, Math.min(1, v)));
+  return `rgb(${ch(l + a * (-0.14861 * c + 1.78277 * s))},${ch(
+    l + a * (-0.29227 * c - 0.90649 * s),
+  )},${ch(l + a * 1.97294 * c)})`;
+}
+
+// Format a number with enough decimals to show a change of size `delta`.
+function fmtFor(v, delta) {
+  const d =
+    Math.abs(delta) > 0 ? Math.ceil(-Math.log10(Math.abs(delta))) + 1 : 3;
+  return v.toFixed(Math.max(2, Math.min(6, d)));
+}
+
+// One column per device pixel, drawn in whole device pixels (columns at
+// fractional positions overlap and leave stripes); each covers a run of
+// steps.
+//   width:  iterations (the bar fills up as the search runs)
+//   height: improvement so far, as a share of the improvement so far (the
+//           scale eases up as better orderings turn up, so early gains
+//           shrink once later ones dwarf them), above a fixed floor
+//   colour: cubehelix along the bar, so lightness and hue track iterations;
+//           the colourfulness is recent improvement (each column's own,
+//           plus a trail that halves every 1/24 of the bar) on a log scale
+//           relative to the total: grey for none, vivid for big jumps
+function drawProgressBar(prog) {
+  const canvas = $('#opt_canvas');
+  // a newer run has its own loop
+  if (!prog || prog !== state.progress || !canvas) return;
+  const box = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.max(1, Math.round(box.width * dpr)),
+    H = Math.max(1, Math.round(box.height * dpr));
+  if (canvas.width !== W || canvas.height !== H) {
+    canvas.width = W;
+    canvas.height = H;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  const { total, vals } = prog;
+  const n = vals.length;
+  const instant = reducedMotion();
+  // ease the drawn progress toward the computed progress, at least
+  // total/40 steps a frame so a quick run still sweeps across
+  const gap = n - prog.shown;
+  prog.shown = instant
+    ? n
+    : Math.min(n, prog.shown + Math.max(gap * 0.2, total / 40));
+  const v0 = n ? vals[0] : 0;
+  const gain = n ? vals[n - 1] - v0 : 0;
+  prog.scale =
+    instant || prog.scale <= 0 ? gain : prog.scale + (gain - prog.scale) * 0.15;
+
+  const FLOOR = 0.22; // share of the height every drawn column gets
+  const lastCol = Math.floor((prog.shown / total) * W);
+  const at = (step) => vals[Math.min(n - 1, Math.max(0, step))];
+  const decay = 0.5 ** (24 / W);
+  let recent = 0;
+  for (let x = 0; x < lastCol; x++) {
+    const a = Math.floor((x * total) / W),
+      b = Math.max(a + 1, Math.floor(((x + 1) * total) / W));
+    const from = x === 0 ? v0 : at(a - 1);
+    const to = at(b - 1);
+    recent = recent * decay + (to - from);
+    const frac = prog.scale > 0 ? Math.min(1, (to - v0) / prog.scale) : 0;
+    const h = Math.round(H * (FLOOR + (1 - FLOOR) * frac));
+    // about 1/300 of the total improvement or less is grey
+    const vivid =
+      recent > 0 && gain > 0
+        ? Math.max(0, Math.min(1, 1 + Math.log10(recent / gain) / 2.5))
+        : 0;
+    ctx.fillStyle = cubehelix(0.3 + (0.55 * x) / W, 2 * vivid);
+    ctx.fillRect(x, H - h, 1, h);
+  }
+  // leading edge while it runs
+  if (prog.elapsed == null && lastCol < W) {
+    ctx.fillStyle = 'rgba(43, 38, 34, 0.55)';
+    ctx.fillRect(lastCol, 0, Math.max(1, Math.round(1.5 * dpr)), H);
+  }
+
+  // labels
+  const step = Math.min(total, Math.round(prog.shown));
+  const left = $('#opt_left'),
+    right = $('#opt_right');
+  const settled =
+    prog.elapsed != null &&
+    prog.shown >= n &&
+    Math.abs(prog.scale - gain) <= 1e-9 + gain * 1e-3;
+  const iters = (k) => Math.max(0, k - 1).toLocaleString();
+  left.textContent =
+    prog.elapsed != null && settled
+      ? `${iters(total)} iterations in ${(prog.elapsed / 1000).toFixed(1)} s`
+      : `Iteration ${iters(step)} of ${iters(total)}`;
+  if (prog.scores) {
+    const first = prog.firstScores;
+    const deltas = prog.scores.map((v, i) => v - first[i]);
+    right.replaceChildren(
+      'best ',
+      h('b', {}, prog.scores.map((v, i) => fmtFor(v, deltas[i])).join(', ')),
+      ...(deltas.some((d) => d > 0)
+        ? [
+            h(
+              'span',
+              { class: 'gain' },
+              ` (+${deltas
+                .filter((d) => d > 0)
+                .map((d) => fmtFor(d, d))
+                .join(', +')})`,
+            ),
+          ]
+        : []),
+    );
+  }
+
+  if (!settled) requestAnimationFrame(() => drawProgressBar(prog));
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,6 +1652,10 @@ function init() {
     }
   });
 
+  window.addEventListener(
+    'resize',
+    debounce(() => drawProgressBar(state.progress), 100),
+  );
   window.addEventListener('optimizer-ready', onReady);
   if (typeof window.rotationOptimizerRun === 'function') onReady();
 }

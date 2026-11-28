@@ -87,6 +87,17 @@ class PermutationFinder:
         return (tuple(scores.tolist()), perm, assignments)
 
     def optimize(self, population=128, seed=13, rounds=128):
+        for _ in self.optimize_iter(population, seed, rounds):
+            pass
+        return self.population
+
+    def optimize_iter(self, population=128, seed=13, rounds=128):
+        """Generator version of optimize, for showing progress.
+
+        Yields the best (lowest) key once for the initial population and
+        then after every round; when exhausted, `self.population` holds the
+        sorted population that optimize returns.
+        """
         rng = np.random.default_rng(seed)
 
         pop = []
@@ -99,6 +110,8 @@ class PermutationFinder:
         for i, (scores, perm, _) in enumerate(pop):
             live_perms[perm].add(i)
 
+        best = min(v[0] for v in pop)
+        yield best
         for i, j in rng.choice(population, size=(rounds, 2)):
             if i == j:
                 j = (i + 1) % population
@@ -111,10 +124,11 @@ class PermutationFinder:
                     del live_perms[mi[1]]
                 pop[i] = mix
                 live_perms[mix[1]].add(i)
+            best = min(best, mix[0])
+            yield best
 
         pop.sort()
-
-        return pop
+        self.population = pop
 
     @staticmethod
     def get_assignment_statistics(assignments):

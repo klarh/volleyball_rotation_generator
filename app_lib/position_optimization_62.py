@@ -168,6 +168,18 @@ class PermutationFinder:
         return (tuple(scores.tolist()), perm, assignments)
 
     def optimize(self, population=128, seed=13, rounds=128):
+        self.last_scores = [
+            key[0] for key in self.optimize_iter(population, seed, rounds)
+        ]
+        return self.population
+
+    def optimize_iter(self, population=128, seed=13, rounds=128):
+        """Generator version of optimize, for showing progress.
+
+        Yields the best (lowest) key once for the initial population and
+        then after every round; when exhausted, `self.population` holds the
+        sorted population that optimize returns.
+        """
         rng = np.random.default_rng(seed)
 
         pop = []
@@ -181,8 +193,8 @@ class PermutationFinder:
             live_perms[perm].add(i)
 
         # keys are negated scores (lower is better), so track the minimum
-        best_score = min(v[0][0] for v in pop)
-        best_scores = [best_score]
+        best = min(v[0] for v in pop)
+        yield best
         for i, j in rng.choice(population, size=(rounds, 2)):
             if i == j:
                 j = (i + 1) % population
@@ -195,14 +207,11 @@ class PermutationFinder:
                     del live_perms[mi[1]]
                 pop[i] = mix
                 live_perms[mix[1]].add(i)
-
-            best_score = min(best_score, mix[0][0])
-            best_scores.append(best_score)
+            best = min(best, mix[0])
+            yield best
 
         pop.sort()
-        self.last_scores = best_scores
-
-        return pop
+        self.population = pop
 
     def get_assignment_statistics(self, scores):
         best_system = np.argmax(scores, axis=-1)

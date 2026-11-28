@@ -39,20 +39,43 @@ def _counts(counter, order):
     return [[c, int(counter[c])] for c in order if counter[c]]
 
 
-def run_42(req):
+def _finder_42(req):
     players = req['players']
-    settings = req['settings']
     positions = np.array(
         [[p['setter'], p['middle'], p['hitting']] for p in players], dtype=float
     )
+    return po42.PermutationFinder(
+        positions, swap_cost=float(req['settings']['swap_cost'])
+    )
 
-    p = po42.PermutationFinder(positions, swap_cost=float(settings['swap_cost']))
+
+def _progress_value_42(scores, N, swap_cost):
+    """One number for a 4-2 score pair, ordered like the pair itself.
+
+    4-2 scores compare lexicographically: (mean number of positive
+    assignments, mean preference score). The primary moves in steps of at
+    least 1/N, and the secondary spans less than 3 + 9 * swap_cost (three
+    players, values in 0..1, swap penalties up to 3 * swap_cost each), so
+    shrinking the secondary by more than N times that keeps the order.
+    """
+    span = (3 + 9 * swap_cost) * N + 1
+    return float(scores[0] + scores[1] / span)
+
+
+def run_42(req):
+    p = _finder_42(req)
+    settings = req['settings']
     pop = p.optimize(
         population=int(settings['population']),
         rounds=int(settings['iterations']),
         seed=_seed(),
     )
+    return _results_42(req, p, pop)
 
+
+def _results_42(req, p, pop):
+    players = req['players']
+    settings = req['settings']
     rows = int(settings['rows'])
     N = len(players)
     results = []
@@ -84,7 +107,7 @@ def run_42(req):
     return dict(mode='42', n=N, results=results)
 
 
-def run_62(req):
+def _finder_62(req):
     players = req['players']
     settings = req['settings']
     positions = np.array(
@@ -103,12 +126,26 @@ def run_62(req):
         off_right=off_right,
         back_row_bonus=float(settings['back_bonus']),
     )
+    return p
+
+
+def run_62(req):
+    p = _finder_62(req)
+    settings = req['settings']
     pop = p.optimize(
         population=int(settings['population']),
         rounds=int(settings['iterations']),
         seed=_seed(),
     )
+    out = _results_62(req, p, pop)
+    out['progress'] = [-float(v) for v in p.last_scores]
+    return out
 
+
+def _results_62(req, p, pop):
+    players = req['players']
+    settings = req['settings']
+    off_right = int(settings['off_right'])
     rows = int(settings['rows'])
     N = len(players)
     # same on-court offset as get_scores / get_assignment_statistics
@@ -150,7 +187,6 @@ def run_62(req):
         n=N,
         nskip=nskip,
         results=results,
-        progress=[-float(v) for v in p.last_scores],
     )
 
 
@@ -209,6 +245,64 @@ def score(request_json):
     else:
         result = score_62(req)
     return json.dumps(result)
+
+
+# ---- stepwise optimization, so the UI can show progress while it runs ----
+
+_session = None
+
+
+def start(request_json):
+    """Set up an optimization; advance() then runs it a chunk at a time."""
+    global _session
+    req = json.loads(str(request_json))
+    settings = req['settings']
+    p = (_finder_42 if req['mode'] == '42' else _finder_62)(req)
+    steps = p.optimize_iter(
+        population=int(settings['population']),
+        rounds=int(settings['iterations']),
+        seed=_seed(),
+    )
+    _session = dict(req=req, p=p, steps=steps, progress=[], scores=None)
+    # +1: the initial population counts as a step before the first round
+    return json.dumps(dict(total=int(settings['iterations']) + 1))
+
+
+def advance(n):
+    """Run up to n more steps; returns each step's best score as one number."""
+    s = _session
+    req = s['req']
+    N = len(req['players'])
+    swap_cost = float(req['settings']['swap_cost'])
+    new = []
+    done = False
+    for _ in range(int(n)):
+        try:
+            key = next(s['steps'])
+        except StopIteration:
+            done = True
+            break
+        scores = [-float(v) for v in key]
+        s['scores'] = scores
+        if req['mode'] == '42':
+            new.append(_progress_value_42(scores, N, swap_cost))
+        else:
+            new.append(scores[0])
+    s['progress'].extend(new)
+    return json.dumps(dict(values=new, scores=s['scores'], done=done))
+
+
+def finish():
+    """Results of the finished optimization, in the same form as run()."""
+    global _session
+    s, _session = _session, None
+    req, p = s['req'], s['p']
+    if req['mode'] == '42':
+        out = _results_42(req, p, p.population)
+    else:
+        out = _results_62(req, p, p.population)
+    out['progress'] = s['progress']
+    return json.dumps(out)
 
 
 def run(request_json):
