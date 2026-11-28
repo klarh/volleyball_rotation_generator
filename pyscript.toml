@@ -1,7 +1,7 @@
 packages = [ "numpy" ]
 
 [files]
-"./app_lib/bridge.py" = "./app_lib/bridge.py"
-"./app_lib/__init__.py" = "./app_lib/__init__.py"
-"./app_lib/position_optimization_42.py" = "./app_lib/position_optimization_42.py"
-"./app_lib/position_optimization_62.py" = "./app_lib/position_optimization_62.py"
+"./app_lib/bridge.py?v=ddd69b0635" = "./app_lib/bridge.py"
+"./app_lib/__init__.py?v=ddd69b0635" = "./app_lib/__init__.py"
+"./app_lib/position_optimization_42.py?v=ddd69b0635" = "./app_lib/position_optimization_42.py"
+"./app_lib/position_optimization_62.py?v=ddd69b0635" = "./app_lib/position_optimization_62.py"
