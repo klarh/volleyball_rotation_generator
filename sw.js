@@ -16,8 +16,8 @@
 //   `warmOfflineCache` in app.js), which covers the first visit, before the
 //   worker controlled the page.
 
-const VERSION = '61c5e32de7';
-const PRECACHE = ['./', 'app.js?v=61c5e32de7', 'style.css?v=61c5e32de7', 'main.py?v=61c5e32de7', 'pyscript.toml?v=61c5e32de7', './app_lib/bridge.py?v=61c5e32de7', './app_lib/__init__.py?v=61c5e32de7', './app_lib/position_optimization_42.py?v=61c5e32de7', './app_lib/position_optimization_62.py?v=61c5e32de7', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const VERSION = '947ce5c36a';
+const PRECACHE = ['./', 'app.js?v=947ce5c36a', 'style.css?v=947ce5c36a', 'main.py?v=947ce5c36a', 'pyscript.toml?v=947ce5c36a', './app_lib/bridge.py?v=947ce5c36a', './app_lib/__init__.py?v=947ce5c36a', './app_lib/position_optimization_42.py?v=947ce5c36a', './app_lib/position_optimization_62.py?v=947ce5c36a', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const APP_CACHE = `rotations-app-${VERSION}`;
 const CDN_CACHE = 'rotations-cdn-v1';
 const NETWORK_TIMEOUT_MS = 4000;

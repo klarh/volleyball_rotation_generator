@@ -103,7 +103,7 @@ def get_scores(prefs, flex_power=0.5, swap_cost=0.1, off_right=0, back_row_bonus
     )
 
     back_set_comfort = prefs['back_row_set'][all_rotations]  # Look up comfort
-    discomfort = np.clip(np.sum(1 - back_set_comfort, axis=-1, keepdims=True), 0, 1)
+    discomfort = np.clip(np.mean(1 - back_set_comfort, axis=-1, keepdims=True), 0, 1)
     avg_comfort = 1 - discomfort
 
     system_comfort_factor = (1 - back_row_setter_systems) + (
